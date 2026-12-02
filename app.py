@@ -1,7 +1,11 @@
 """SimulaPsy – Yapay Zekâ Destekli Standart Hasta Simülasyonu."""
 
 import hashlib
+import json
+import threading
 import time
+import urllib.request
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import streamlit as st
@@ -226,7 +230,7 @@ def hata_mesaji(hata: Exception) -> str:
 # --------------------------------------------------------------- Durum -----
 
 def gorusmeyi_sifirla():
-    for anahtar in ("mesajlar", "baslangic", "bitis", "son_ses"):
+    for anahtar in ("mesajlar", "baslangic", "bitis", "son_ses", "oturum_id"):
         st.session_state.pop(anahtar, None)
 
 
@@ -274,6 +278,51 @@ def dokum_dosya_adi() -> str:
     tarih = datetime.now(TR_SAAT).strftime("%Y%m%d_%H%M")
     return f"SimulaPsy_{ss.ogrenci['no']}_{hasta['id']}_{tarih}.txt"
 
+# ------------------------------------------------------- Google Sheets kayıt --
+
+def _sheets_gonder(url: str, veri: dict):
+    """Arka planda çalışır; öğrenci beklemez. Başarısız olursa 3 kez dener."""
+    istek_verisi = json.dumps(veri, ensure_ascii=False).encode("utf-8")
+    for deneme in range(3):
+        try:
+            istek = urllib.request.Request(
+                url, data=istek_verisi, headers={"Content-Type": "application/json"}
+            )
+            with urllib.request.urlopen(istek, timeout=30) as yanit:
+                if b"ok" in yanit.read(200):
+                    return
+        except Exception:
+            pass
+        time.sleep(3 * (deneme + 1))
+
+
+def kaydet():
+    """Görüşmenin tamamını tabloya yazar. Her mesajdan sonra çağrılır;
+    satır oturum kimliğine göre güncellendiği için öğrenci sekmeyi kapatsa bile
+    o ana kadarki konuşma kayıtlı kalır."""
+    url = st.secrets.get("SHEETS_URL", "")
+    if not url or not ss.mesajlar:
+        return
+    bas = datetime.fromtimestamp(ss.baslangic, TR_SAAT)
+    bitis = datetime.fromtimestamp(ss.bitis, TR_SAAT) if ss.bitis else None
+    gecen = (ss.bitis or time.time()) - ss.baslangic
+    veri = {
+        "token": st.secrets.get("SHEETS_TOKEN", ""),
+        "oturum_id": ss.oturum_id,
+        "durum": "Tamamlandı" if ss.bitis else "Devam ediyor",
+        "ogrenci": ss.ogrenci["ad"],
+        "no": ss.ogrenci["no"],
+        "danisan": hasta["ad"],
+        "baslangic": f"{bas:%d.%m.%Y %H:%M:%S}",
+        "bitis": f"{bitis:%d.%m.%Y %H:%M:%S}" if bitis else "",
+        "sure_dk": round(gecen / 60, 1),
+        "mesaj_sayisi": len(ss.mesajlar),
+        "sesli_mesaj": sum(1 for m in ss.mesajlar if m.get("sesli")),
+        "dokum": dokum_metni(),
+    }
+    threading.Thread(target=_sheets_gonder, args=(url, veri), daemon=True).start()
+
+
 
 # ------------------------------------------------------------ Giriş ekranı --
 
@@ -311,6 +360,7 @@ ust_sol.markdown(f"### {hasta['avatar']} {hasta['ad']}")
 if ss.bitis is None and ss.mesajlar:
     if ust_sag.button("Görüşmeyi Bitir", use_container_width=True):
         ss.bitis = time.time()
+        kaydet()
         st.rerun()
 
 if not ss.mesajlar:
@@ -335,6 +385,7 @@ def simdi() -> str:
 def mesaj_gonder(metin: str, sesli: bool):
     if ss.baslangic is None:
         ss.baslangic = time.time()
+        ss.oturum_id = uuid.uuid4().hex[:12]
     ss.mesajlar.append({"rol": "terapist", "metin": metin, "sesli": sesli, "saat": simdi()})
     with st.chat_message("user", avatar=TERAPIST_AVATAR):
         st.markdown(metin)
@@ -354,6 +405,7 @@ def mesaj_gonder(metin: str, sesli: bool):
             return
         st.markdown(yanit)
     ss.mesajlar.append({"rol": "hasta", "metin": yanit, "sesli": False, "saat": simdi()})
+    kaydet()
     st.rerun()
 
 
