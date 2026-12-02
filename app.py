@@ -219,7 +219,7 @@ if ss.bitis is None and ss.mesajlar:
 if not ss.mesajlar:
     st.caption(
         "Görüşmeyi sen başlatıyorsun. Mesajını yazabilir ya da mesaj kutusundaki "
-        "🎤 simgesine basıp konuşabilirsin; konuşman yazıya dökülüp gönderilir."
+        "🎤 simgesine basıp konuşabilirsin; konuşman mesaj kutusuna yazılır, kontrol edip gönderirsin."
     )
 
 for m in ss.mesajlar:
@@ -273,8 +273,14 @@ if ss.bitis is not None:
         st.rerun()
     st.stop()
 
+# Sesli mesaj yazıya döküldüyse, gönderilmeden önce mesaj kutusuna yerleştir.
+if ss.get("kutuya_yaz") is not None:
+    ss["mesaj_kutusu"] = ss.pop("kutuya_yaz")
+    ss["sesli_taslak"] = True
+
 girdi = st.chat_input(
     "Mesajını yaz ya da 🎤 ile konuş...",
+    key="mesaj_kutusu",
     accept_audio=True,
     submit_mode="disable",
 )
@@ -297,8 +303,8 @@ if girdi:
             if not dokum:
                 st.warning("Kayıtta anlaşılır bir konuşma bulunamadı. Tekrar dene.")
                 st.stop()
-            if metin:
-                dokum = f"{metin} {dokum}"
-            mesaj_gonder(dokum, sesli=True)
+            # Kutuda önceden yazılmış bir şey varsa konuşmayı onun sonuna ekle.
+            ss.kutuya_yaz = f"{metin} {dokum}" if metin else dokum
+            st.rerun()
     elif metin:
-        mesaj_gonder(metin, sesli=False)
+        mesaj_gonder(metin, sesli=ss.pop("sesli_taslak", False))
