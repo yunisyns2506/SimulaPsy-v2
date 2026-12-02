@@ -13,6 +13,102 @@ from hastalar import HASTALAR, sistem_promptu
 TR_SAAT = timezone(timedelta(hours=3))
 TERAPIST_AVATAR = "🧑‍⚕️"
 
+CANLI_MIKROFON = """<!DOCTYPE html><html><body><script>
+(function () {
+  const P = window.parent, D = P.document;
+  if (P.__canliMikrofon) return;               // her yeniden çizimde tekrar kurma
+  const SR = P.SpeechRecognition || P.webkitSpeechRecognition;
+  if (!SR) return;                              // tarayıcı desteklemiyorsa Gemini mikrofonu kalır
+  P.__canliMikrofon = true;
+
+  const stil = D.createElement('style');
+  stil.textContent = `
+    [data-testid="stChatInput"] button[aria-label="Start recording"] {display:none !important;}
+    .canli-mik {border:none; background:transparent; cursor:pointer; width:34px; height:34px;
+      border-radius:8px; display:flex; align-items:center; justify-content:center;
+      color:#6b7785; flex-shrink:0; padding:0;}
+    .canli-mik:hover {background:rgba(0,0,0,.06);}
+    .canli-mik.aktif {background:#e5484d; color:#fff; animation:canliNabiz 1.2s infinite;}
+    @keyframes canliNabiz {0%{box-shadow:0 0 0 0 rgba(229,72,77,.55)}
+      70%{box-shadow:0 0 0 9px rgba(229,72,77,0)} 100%{box-shadow:0 0 0 0 rgba(229,72,77,0)}}`;
+  D.head.appendChild(stil);
+
+  const IKON = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" ' +
+    'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" ' +
+    'height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/></svg>';
+  const yazici = Object.getOwnPropertyDescriptor(P.HTMLTextAreaElement.prototype, 'value').set;
+  let tanima = null, aktif = false, taban = '', kesin = '', buton = null;
+
+  const kutu = () => D.querySelector('[data-testid="stChatInput"] textarea');
+  function yaz(metin) {
+    const ta = kutu(); if (!ta) return;
+    yazici.call(ta, metin);
+    ta.dispatchEvent(new P.Event('input', {bubbles: true}));
+  }
+  function butonGuncelle() {
+    if (!buton) return;
+    buton.classList.toggle('aktif', aktif);
+    buton.title = aktif ? 'Dinliyorum… durdurmak için bas' : 'Konuşarak yaz';
+  }
+  function durdur() {
+    aktif = false;
+    if (tanima) { try { tanima.stop(); } catch (e) {} }
+    butonGuncelle();
+  }
+  function vazgec() {                           // izin yoksa eski (Gemini) mikrofona dön
+    durdur(); stil.remove(); if (buton) buton.remove();
+    clearInterval(bekci); P.__canliMikrofon = false;
+  }
+  function baslat() {
+    const ta = kutu(); if (!ta) return;
+    taban = ta.value.trim() ? ta.value.replace(/\\s*$/, ' ') : '';
+    kesin = '';
+    tanima = new SR();
+    tanima.lang = 'tr-TR'; tanima.continuous = true; tanima.interimResults = true;
+    tanima.onresult = (e) => {
+      if (!aktif) return;
+      let ara = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        const r = e.results[i];
+        if (r.isFinal) kesin += r[0].transcript + ' '; else ara += r[0].transcript;
+      }
+      yaz((taban + kesin + ara).replace(/\\s+/g, ' ').replace(/^\\s+/, ''));
+    };
+    tanima.onend = () => {                      // Chrome sessizlikte durur; dinleme açıksa devam et
+      if (!aktif) return;
+      taban = (taban + kesin).replace(/\\s*$/, ' '); kesin = '';
+      try { tanima.start(); } catch (e) { aktif = false; butonGuncelle(); }
+    };
+    tanima.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') vazgec();
+    };
+    aktif = true;
+    try { tanima.start(); } catch (e) { aktif = false; }
+    butonGuncelle(); ta.focus();
+  }
+
+  function yerlestir() {                        // Streamlit kutuyu yeniden çizerse butonu geri koy
+    const kayitBtn = D.querySelector('[data-testid="stChatInput"] button[aria-label="Start recording"]');
+    if (!kayitBtn || (buton && buton.isConnected)) return;
+    buton = D.createElement('button');
+    buton.type = 'button'; buton.className = 'canli-mik'; buton.innerHTML = IKON;
+    buton.addEventListener('click', (e) => { e.preventDefault(); aktif ? durdur() : baslat(); });
+    kayitBtn.parentNode.insertBefore(buton, kayitBtn);
+    butonGuncelle();
+  }
+  const bekci = setInterval(yerlestir, 400);
+  yerlestir();
+
+  // Mesaj gönderilirken dinlemeyi kapat ki gönderilen kutu tekrar dolmasın
+  D.addEventListener('click', (e) => {
+    if (e.target.closest && e.target.closest('[data-testid="stChatInput"] button[aria-label="Send message"]')) durdur();
+  }, true);
+  D.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && e.target === kutu()) durdur();
+  }, true);
+})();
+</script></body></html>"""
+
 st.set_page_config(page_title="SimulaPsy", page_icon="🧠", layout="centered")
 
 st.markdown(
@@ -21,6 +117,7 @@ st.markdown(
     .block-container {padding-top: 2rem;}
     [data-testid="stSidebarCollapsedControl"] {display:none;}
     .ses-etiket {font-size:0.75rem; color:#7a8794;}
+    .st-key-canli_mikrofon {display:none;}
     </style>
     """,
     unsafe_allow_html=True,
@@ -272,6 +369,11 @@ if ss.bitis is not None:
         gorusmeyi_sifirla()
         st.rerun()
     st.stop()
+
+# Konuştukça mesaj kutusuna canlı yazan mikrofon (Chrome, Edge, Safari).
+# Desteklemeyen tarayıcılarda aşağıdaki Gemini ses kaydı kullanılır.
+with st.container(key="canli_mikrofon"):
+    st.iframe(CANLI_MIKROFON, height=1)
 
 # Sesli mesaj yazıya döküldüyse, gönderilmeden önce mesaj kutusuna yerleştir.
 if ss.get("kutuya_yaz") is not None:
