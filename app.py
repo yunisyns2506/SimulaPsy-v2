@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 import threading
 import time
 import urllib.request
@@ -20,7 +21,7 @@ TERAPIST_AVATAR = "🧑‍⚕️"
 CANLI_MIKROFON = """<!DOCTYPE html><html><body><script>
 (function () {
   const P = window.parent, D = P.document;
-  if (P.__canliMikrofon) return;               // her yeniden çizimde tekrar kurma
+  if (P.__canliMikrofon || P.__canliMikrofonKapali) return;   // tekrar kurma / hata sonrası kapalı kalsın
   const SR = P.SpeechRecognition || P.webkitSpeechRecognition;
   if (!SR) return;                              // tarayıcı desteklemiyorsa Gemini mikrofonu kalır
   P.__canliMikrofon = true;
@@ -32,6 +33,9 @@ CANLI_MIKROFON = """<!DOCTYPE html><html><body><script>
       border-radius:8px; display:flex; align-items:center; justify-content:center;
       color:#6b7785; flex-shrink:0; padding:0;}
     .canli-mik:hover {background:rgba(0,0,0,.06);}
+    .canli-uyari {position:fixed; left:50%; bottom:110px; transform:translateX(-50%); z-index:99999;
+      background:#1f2d3a; color:#fff; padding:10px 16px; border-radius:10px; font:14px/1.4 sans-serif;
+      max-width:min(92vw,560px); box-shadow:0 6px 20px rgba(0,0,0,.25); text-align:center;}
     .canli-mik.aktif {background:#e5484d; color:#fff; animation:canliNabiz 1.2s infinite;}
     @keyframes canliNabiz {0%{box-shadow:0 0 0 0 rgba(229,72,77,.55)}
       70%{box-shadow:0 0 0 9px rgba(229,72,77,0)} 100%{box-shadow:0 0 0 0 rgba(229,72,77,0)}}`;
@@ -41,7 +45,16 @@ CANLI_MIKROFON = """<!DOCTYPE html><html><body><script>
     'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" ' +
     'height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/></svg>';
   const yazici = Object.getOwnPropertyDescriptor(P.HTMLTextAreaElement.prototype, 'value').set;
-  let tanima = null, aktif = false, taban = '', kesin = '', buton = null;
+  let tanima = null, aktif = false, basladi = false, taban = '', kesin = '', buton = null, uyariZamani = null;
+
+  function bildir(metin, sure) {                // ekranda kısa bir Türkçe uyarı göster
+    let u = D.querySelector('.canli-uyari');
+    if (!u) { u = D.createElement('div'); u.className = 'canli-uyari'; D.body.appendChild(u); }
+    u.textContent = metin; u.style.display = 'block';
+    clearTimeout(uyariZamani);
+    uyariZamani = setTimeout(() => { u.style.display = 'none'; }, sure || 7000);
+    console.warn('[SimulaPsy-mikrofon] ' + metin);
+  }
 
   const kutu = () => D.querySelector('[data-testid="stChatInput"] textarea');
   function yaz(metin) {
@@ -59,9 +72,10 @@ CANLI_MIKROFON = """<!DOCTYPE html><html><body><script>
     if (tanima) { try { tanima.stop(); } catch (e) {} }
     butonGuncelle();
   }
-  function vazgec() {                           // izin yoksa eski (Gemini) mikrofona dön
+  function vazgec(metin) {                      // canlı yazma çalışmıyorsa eski (Gemini) ses kaydına dön
     durdur(); stil.remove(); if (buton) buton.remove();
-    clearInterval(bekci); P.__canliMikrofon = false;
+    clearInterval(bekci); P.__canliMikrofon = false; P.__canliMikrofonKapali = true;
+    bildir(metin + ' Mikrofona tekrar bas: konuşman bitince yazıya dökülecek.', 9000);
   }
   function baslat() {
     const ta = kutu(); if (!ta) return;
@@ -83,11 +97,25 @@ CANLI_MIKROFON = """<!DOCTYPE html><html><body><script>
       taban = (taban + kesin).replace(/\\s*$/, ' '); kesin = '';
       try { tanima.start(); } catch (e) { aktif = false; butonGuncelle(); }
     };
+    tanima.onstart = () => { basladi = true; };
     tanima.onerror = (e) => {
-      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') vazgec();
+      console.warn('[SimulaPsy-mikrofon] hata: ' + e.error);
+      if (e.error === 'no-speech' || e.error === 'aborted') return;   // sessizlik: dinlemeye devam
+      if (e.error === 'not-allowed') {
+        durdur();
+        bildir('Mikrofon izni verilmedi. Adres çubuğunun solundaki simgeye tıklayıp Mikrofon için "İzin ver" seç, sonra sayfayı yenile.', 10000);
+      } else if (e.error === 'audio-capture') {
+        durdur();
+        bildir('Mikrofon bulunamadı ya da başka bir uygulama (Zoom, Discord vb.) kullanıyor.', 9000);
+      } else {                                   // network, service-not-allowed, language-not-supported...
+        vazgec('Canlı yazma bu tarayıcıda çalışmadı.');
+      }
     };
-    aktif = true;
-    try { tanima.start(); } catch (e) { aktif = false; }
+    aktif = true; basladi = false;
+    try { tanima.start(); } catch (e) { vazgec('Canlı yazma başlatılamadı.'); return; }
+    setTimeout(() => {                           // 4 sn içinde dinleme başlamadıysa yedeğe geç
+      if (aktif && !basladi) vazgec('Canlı yazma başlatılamadı.');
+    }, 4000);
     butonGuncelle(); ta.focus();
   }
 
@@ -121,7 +149,7 @@ st.markdown(
     .block-container {padding-top: 2rem;}
     [data-testid="stSidebarCollapsedControl"] {display:none;}
     .ses-etiket {font-size:0.75rem; color:#7a8794;}
-    .st-key-canli_mikrofon {display:none;}
+    .st-key-canli_mikrofon, .st-key-yonlendirme {display:none;}
     </style>
     """,
     unsafe_allow_html=True,
@@ -234,8 +262,34 @@ def gorusmeyi_sifirla():
         st.session_state.pop(anahtar, None)
 
 
+GORILLA_DONUS = "https://research.sc/participant/login/resume/"
+ID_PARAMETRELERI = ("id", "participant", "public_id", "publicid", "external_id")
+TOKEN_PARAMETRELERI = ("completion_token", "token")
+
+
+def guvenli(deger: str) -> str:
+    """Linkten gelen değerde yalnızca harf, rakam, - ve _ kalsın."""
+    return re.sub(r"[^A-Za-z0-9_-]", "", deger or "")[:100]
+
+
+def katilimciyi_tanimla() -> dict:
+    """Gorilla, Redirect Node ile katılımcıyı şu biçimde gönderir:
+    https://simulapsy-v2.streamlit.app/?id=PUBLICID&completion_token=TOKEN
+    Link parametresiz açılırsa (ör. tanıtım/test) rastgele bir test kodu verilir."""
+    q = st.query_params
+    kimlik = next((guvenli(q.get(a)) for a in ID_PARAMETRELERI if q.get(a)), "")
+    token = next((guvenli(q.get(a)) for a in TOKEN_PARAMETRELERI if q.get(a)), "")
+    if q.get("hasta") in HASTALAR:          # Gorilla farklı gruplara farklı vaka gönderebilir
+        ss.hasta_id = q.get("hasta")
+    if kimlik or token:
+        return {"id": kimlik or "kimliksiz", "token": token, "kaynak": "Gorilla"}
+    return {"id": "test-" + uuid.uuid4().hex[:6], "token": "", "kaynak": "Doğrudan (test)"}
+
+
 ss = st.session_state
-ss.setdefault("ogrenci", None)
+if "katilimci" not in ss:
+    ss.katilimci = katilimciyi_tanimla()
+ss.setdefault("basladi", False)
 ss.setdefault("hasta_id", next(iter(HASTALAR)))
 ss.setdefault("mesajlar", [])
 ss.setdefault("baslangic", None)
@@ -256,8 +310,8 @@ def dokum_metni() -> str:
     satirlar = [
         "SimulaPsy – Görüşme Dökümü",
         "=" * 40,
-        f"Öğrenci      : {ss.ogrenci['ad']}",
-        f"Öğrenci No   : {ss.ogrenci['no']}",
+        f"Katılımcı ID : {ss.katilimci['id']}",
+        f"Kaynak       : {ss.katilimci['kaynak']}",
         f"Danışan      : {hasta['ad']}",
         f"Tarih        : {bas:%d.%m.%Y %H:%M}",
         f"Görüşme süresi: {sure_metni(gecen)} (dk:sn)",
@@ -269,14 +323,14 @@ def dokum_metni() -> str:
         kim = "Terapist" if m["rol"] == "terapist" else hasta["ad"].split()[0]
         etiket = " [sesli]" if m.get("sesli") else ""
         satirlar.append(f"[{m['saat']}] {kim}{etiket}:")
-        satirlar.append(m["metin"])
+        satirlar.append(m["metin"].replace("*(", "(").replace(")*", ")"))
         satirlar.append("")
     return "\n".join(satirlar)
 
 
 def dokum_dosya_adi() -> str:
     tarih = datetime.now(TR_SAAT).strftime("%Y%m%d_%H%M")
-    return f"SimulaPsy_{ss.ogrenci['no']}_{hasta['id']}_{tarih}.txt"
+    return f"SimulaPsy_{ss.katilimci['id']}_{hasta['id']}_{tarih}.txt"
 
 # ------------------------------------------------------- Google Sheets kayıt --
 
@@ -310,8 +364,8 @@ def kaydet():
         "token": st.secrets.get("SHEETS_TOKEN", ""),
         "oturum_id": ss.oturum_id,
         "durum": "Tamamlandı" if ss.bitis else "Devam ediyor",
-        "ogrenci": ss.ogrenci["ad"],
-        "no": ss.ogrenci["no"],
+        "katilimci": ss.katilimci["id"],
+        "kaynak": ss.katilimci["kaynak"],
         "danisan": hasta["ad"],
         "baslangic": f"{bas:%d.%m.%Y %H:%M:%S}",
         "bitis": f"{bitis:%d.%m.%Y %H:%M:%S}" if bitis else "",
@@ -324,33 +378,37 @@ def kaydet():
 
 
 
-# ------------------------------------------------------------ Giriş ekranı --
+# --------------------------------------------------------- Karşılama ekranı --
 
-if ss.ogrenci is None:
+if not ss.basladi:
     st.title("🧠 SimulaPsy")
     st.caption("Yapay Zekâ Destekli Standart Hasta Simülasyonu")
     st.write(
-        "Bu uygulamada sanal bir danışanla ilk klinik görüşmeyi yapacaksın. "
-        "Mesajlarını yazarak ya da mikrofona konuşarak gönderebilirsin."
+        f"Birazdan **{hasta['ad']}** adlı sanal bir danışanla ilk klinik görüşmeyi yapacaksın. "
+        "Görüşmeyi sen başlatırsın; danışan sana yazılı olarak cevap verir."
     )
-    with st.form("giris"):
-        ad = st.text_input("Ad Soyad")
-        no = st.text_input("Öğrenci Numarası")
-        secilen = next(iter(HASTALAR))
-        if len(HASTALAR) > 1:
-            secilen = st.selectbox(
-                "Danışan", options=list(HASTALAR), format_func=lambda k: HASTALAR[k]["ad"]
-            )
-        if st.form_submit_button("Görüşmeye Başla", type="primary", use_container_width=True):
-            if not ad.strip() or not no.strip():
-                st.error("Ad soyad ve öğrenci numarası zorunlu.")
-            else:
-                ss.ogrenci = {"ad": ad.strip(), "no": no.strip()}
-                ss.hasta_id = secilen
-                gorusmeyi_sifirla()
-                ss.mesajlar = []
-                st.rerun()
+    st.markdown(
+        "- Mesajını yazabilir ya da mesaj kutusundaki 🎤 simgesine basıp konuşabilirsin. "
+        "Konuşman mesaj kutusuna yazılır, kontrol edip gönderirsin.\n"
+        "- Mikrofon için tarayıcı izin isterse **İzin ver**'e bas. En iyi Chrome'da çalışır.\n"
+        "- Görüşmeyi bitirmek istediğinde sağ üstteki **Görüşmeyi Bitir** butonuna bas."
+    )
+    if st.button("Görüşmeye Başla", type="primary", use_container_width=True):
+        ss.basladi = True
+        st.rerun()
     st.stop()
+
+
+@st.dialog("Görüşmeyi bitirmek istiyor musun?")
+def bitirme_onayi():
+    st.write("Bitirdikten sonra bu görüşmeye geri dönemezsin.")
+    c1, c2 = st.columns(2)
+    if c1.button("Evet, bitir", type="primary", use_container_width=True):
+        ss.bitis = time.time()
+        kaydet()
+        st.rerun()
+    if c2.button("Vazgeç", use_container_width=True):
+        st.rerun()
 
 
 # ------------------------------------------------------------ Ana ekran ----
@@ -359,9 +417,7 @@ ust_sol, ust_sag = st.columns([3, 1], vertical_alignment="center")
 ust_sol.markdown(f"### {hasta['avatar']} {hasta['ad']}")
 if ss.bitis is None and ss.mesajlar:
     if ust_sag.button("Görüşmeyi Bitir", use_container_width=True):
-        ss.bitis = time.time()
-        kaydet()
-        st.rerun()
+        bitirme_onayi()
 
 if not ss.mesajlar:
     st.caption(
@@ -410,16 +466,36 @@ def mesaj_gonder(metin: str, sesli: bool):
 
 
 if ss.bitis is not None:
-    st.success(
-        f"Görüşme tamamlandı ({sure_metni(ss.bitis - ss.baslangic)} dk). Katılımın için teşekkürler."
-    )
-    st.download_button(
-        "📄 Görüşme dökümünü indir", data=dokum_metni(), file_name=dokum_dosya_adi(),
-        mime="text/plain", type="primary",
-    )
-    if st.button("Yeni görüşme başlat"):
-        gorusmeyi_sifirla()
-        st.rerun()
+    st.success(f"Görüşme tamamlandı ({sure_metni(ss.bitis - ss.baslangic)} dk). Teşekkürler!")
+    if ss.katilimci["token"]:
+        # Gorilla katılımcısı: çalışmanın kalan adımlarına geri gönder
+        donus = GORILLA_DONUS + ss.katilimci["token"]
+        st.write("Çalışmanın kalan adımları için birkaç saniye içinde yönlendirileceksin.")
+        st.markdown(
+            f'<a href="{donus}" target="_top" style="display:block;text-align:center;'
+            'background:#3b6ea5;color:#fff;padding:12px;border-radius:8px;'
+            'text-decoration:none;font-weight:600;">Çalışmaya devam et →</a>',
+            unsafe_allow_html=True,
+        )
+        with st.container(key="yonlendirme"):
+            st.iframe(
+                # Çerçeve kendi başına sayfayı değiştiremez; komutu ana sayfaya ekler
+                "<!DOCTYPE html><html><body><script>"
+                "var d = window.parent.document, s = d.createElement('script');"
+                f"s.textContent = 'setTimeout(function(){{location.href = ' + {json.dumps(json.dumps(donus))} + ';}}, 4000);';"
+                "d.body.appendChild(s);</script></body></html>",
+                height=1,
+            )
+    else:
+        # Doğrudan açılan test/tanıtım oturumu
+        st.download_button(
+            "📄 Görüşme dökümünü indir", data=dokum_metni(), file_name=dokum_dosya_adi(),
+            mime="text/plain", type="primary",
+        )
+        if st.button("Yeni görüşme başlat"):
+            gorusmeyi_sifirla()
+            ss.katilimci = katilimciyi_tanimla()
+            st.rerun()
     st.stop()
 
 # Konuştukça mesaj kutusuna canlı yazan mikrofon (Chrome, Edge, Safari).
